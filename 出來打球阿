@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>出來打球阿</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050508;
+            color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        canvas {
+            background-color: #12151c;
+            border: 4px solid #444;
+            box-shadow: 0 0 50px rgba(0, 150, 255, 0.2);
+            transition: box-shadow 0.2s;
+        }
+        .controls {
+            margin-top: 15px;
+            text-align: center;
+            color: #ccc;
+            line-height: 1.5;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px 20px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+        strong { color: #fff; }
+        .highlight { color: #00FFFF; font-weight: bold; }
+        .smash { color: #FF00FF; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h2>《出來打球阿》</h2>
+    <canvas id="gameCanvas" width="800" height="450"></canvas>
+    
+    <div class="controls">
+        <p><strong>[←][→] 或 [A][D]</strong> 移動 | <strong>[↑] 或 [W]</strong> 雙跳 | <strong>[空白鍵] 或 [F][Z]</strong> 揮棒</p>
+        <p>規則：畫面**停頓期間可重新瞄準**，再按一次**揮棒鍵**可提早擊飛！</p>
+    </div>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    // 鍵盤輸入狀態
+    const keys = {};
+    let prevSpacePressed = false; 
+    window.addEventListener("keydown", e => { keys[e.code] = true; });
+    window.addEventListener("keyup", e => { keys[e.code] = false; });
+
+    // --- 遊戲系統參數 ---
+    const MAX_SPEED = 200; // 速度上限精準設定為 200
+    let hitStop = 0;      
+    let maxHitStopThisHit = 0; 
+    let shake = 0;        
+    let frameCount = 0;   
+    
+    let gameOver = false;
+    let winner = "";
+    let lastHitter = 0;   
+    let lockedSpeed = 0; // 鎖定凍結期間的速度，防止期間發生異常疊加
+
+    let particles = [];
+    let shockwaves = [];
+    let items = []; 
+    let raindrops = [];
+
+    // 初始化雨滴
+    for(let i = 0; i < 200; i++) {
+        raindrops.push({
+            x: Math.random() * canvas.width * 1.5 - 200,
+            y: Math.random() * canvas.height,
+            l: Math.random() * 20 + 10,
+            vy: Math.random() * 10 + 10,
+            depth: Math.random()
+        });
+    }
+
+    let ball = {
+        x: 400, y: 100, r: 12,
+        vx: -5, vy: 4,
+        trail: [], 
+        isSpecial: false 
+    };
+
+    let players = [];
+
+    function initGame() {
+        players = [
+            { id: 1, x: 100, y: 350, w: 30, h: 50, vx: 0, vy: 0, speed: 7.5, swingTimer: 0, cooldown: 0, hitCount: 0, jumps: 0, baseColor: "#FFFFFF", hitColor: "#FFD700", facing: 1, swingAngle: 0 },
+            { id: 2, x: 670, y: 350, w: 30, h: 50, vx: 0, vy: 0, speed: 7, swingTimer: 0, cooldown: 0, hitCount: 0, jumps: 0, baseColor: "#FF8888", hitColor: "#FF0000", facing: -1, swingAngle: Math.PI }
+        ];
+        ball.x = 400; ball.y = 100;
+        ball.vx = (Math.random() > 0.5 ? 5 : -5); 
+        ball.vy = 4;
+        ball.trail = [];
+        ball.isSpecial = false;
+        hitStop = 0; maxHitStopThisHit = 0; shake = 0; lockedSpeed = 0;
+        particles = []; shockwaves = []; items = [];
+        lastHitter = 0;
+        gameOver = false;
+        prevSpacePressed = false;
+    }
+
+    function update() {
+        if (gameOver) {
+            if (keys["Enter"]) initGame();
+            return;
+        }
+
+        frameCount++;
+        let currentSpd = Math.hypot(ball.vx, ball.vy);
+        
+        // 防硬體衝突 (Ghosting)：支援 WASD 與 多種攻擊鍵
+        let upPressed = keys["ArrowUp"] || keys["KeyW"];
+        let downPressed = keys["ArrowDown"] || keys["KeyS"];
+        let leftPressed = keys["ArrowLeft"] || keys["KeyA"];
+        let rightPressed = keys["ArrowRight"] || keys["KeyD"];
+        let spacePressed = keys["Space"] || keys["KeyF"] || keys["KeyZ"] || keys["KeyJ"];
+        
+        let justPressedSpace = spacePressed && !prevSpacePressed;
+
+        // ==========================================
+        // 打擊停頓卡肉感 (Hit Stop) 與 動態瞄準/提早釋放
+        // ==========================================
+        if (hitStop > 0) {
+            hitStop--;
+
+            // 確保只有最後打擊的玩家可以控制提早釋放與瞄準方向
+            if (lastHitter === 1) {
+                // 【提早釋放機制】給予少許緩衝避免連點誤觸
+                if (justPressedSpace && hitStop < maxHitStopThisHit - 5) {
+                    hitStop = 0; // 瞬間解除停頓擊飛！
+                    shake += 10; 
+                }
+
+                // 【動態瞄準】停頓期間改變球的飛出方向
+                let p1 = players[0];
+                let dX = 0, dY = 0;
+                if (upPressed) dY = -1;
+                if (downPressed) dY = 1;
+                if (leftPressed) { dX = -1; p1.facing = -1; }
+                if (rightPressed) { dX = 1; p1.facing = 1; }
+                
+                // 預設往面向微上打
+                if (dX === 0 && dY === 0) { dX = p1.facing; dY = -0.2; }
+                // 若只按上下，給予些微前進推力防卡死
+                if (dX === 0 && dY !== 0) dX = p1.facing * 0.1; 
+
+                p1.swingAngle = Math.atan2(dY, dX);
+                
+                // ⚠️ 嚴格使用 lockedSpeed，確保停頓期間速度絕對不會異常疊加
+                ball.vx = Math.cos(p1.swingAngle) * lockedSpeed;
+                ball.vy = Math.sin(p1.swingAngle) * lockedSpeed;
+            }
+
+            prevSpacePressed = spacePressed; 
+            return; // 停頓期間暫停所有物理與移動邏輯，直接 return
+        }
+
+        let p1 = players[0];
+        let ai = players[1];
+
+        // --- 道具生成 ---
+        if (Math.random() < 0.004) { 
+            items.push({ x: Math.random() * 600 + 100, y: -20, size: 20, vy: 2, color: "#FFFF00" });
+        }
+        
+        items.forEach((item, index) => {
+            item.y += item.vy;
+            players.forEach(p => {
+                if (item.y > p.y && item.y < p.y + p.h && item.x > p.x && item.x < p.x + p.w) {
+                    p.hitCount = 3; // 吃道具直接滿氣
+                    items.splice(index, 1);
+                    shockwaves.push({ x: p.x + p.w/2, y: p.y + p.h/2, r: 15, alpha: 1, color: "#FFFF00" });
+                }
+            });
+        });
+
+        // --- P1 控制 ---
+        if (leftPressed) { p1.vx = -p1.speed; p1.facing = -1; }
+        else if (rightPressed) { p1.vx = p1.speed; p1.facing = 1; }
+        else { p1.vx = 0; }
+
+        // 雙跳
+        if (upPressed && p1.jumps === 0 && p1.vy >= 0) {
+            p1.vy = -12; p1.jumps++;
+            for(let i=0; i<6; i++) particles.push({x: p1.x+p1.w/2, y: p1.y+p1.h, vx: (Math.random()-0.5)*5, vy: Math.random()*3, life: 12, color: "#DDD"});
+        } else if (upPressed && p1.jumps === 1 && p1.vy > -2 && !prevSpacePressed) {
+            // 防按鍵黏滯的簡單二段跳邏輯
+            p1.vy = -11; p1.jumps++;
+            for(let i=0; i<6; i++) particles.push({x: p1.x+p1.w/2, y: p1.y+p1.h, vx: (Math.random()-0.5)*5, vy: Math.random()*3, life: 12, color: "#00FFFF"});
+        }
+
+        // 揮棒 (單次點擊防連擊 Bug)
+        if (justPressedSpace && p1.swingTimer === 0 && p1.cooldown === 0) {
+            p1.swingTimer = 15;
+            p1.cooldown = 10; 
+            
+            let dX = 0, dY = 0;
+            if (upPressed) dY = -1;
+            if (downPressed) dY = 1;
+            if (leftPressed) { dX = -1; p1.facing = -1; }
+            if (rightPressed) { dX = 1; p1.facing = 1; }
+            if (dX === 0 && dY === 0) { dX = p1.facing; dY = -0.2; }
+            if (dX === 0 && dY !== 0) dX = p1.facing * 0.1;
+
+            p1.swingAngle = Math.atan2(dY, dX);
+        }
+
+        // --- AI 控制 ---
+        let ballApproachingAI = (ball.vx > 0 && ball.x > canvas.width / 3); 
+        
+        if (ballApproachingAI) {
+            if (ai.x > ball.x + 30) { ai.vx = -ai.speed; ai.facing = -1; }
+            else if (ai.x < ball.x - 30) { ai.vx = ai.speed; ai.facing = 1; }
+            else ai.vx = 0;
+
+            if (ball.y < ai.y - 10 && ai.jumps === 0) {
+                ai.vy = -12; ai.jumps++;
+            } else if (ball.y < ai.y - 50 && ai.jumps === 1 && ai.vy > -2) {
+                ai.vy = -11; ai.jumps++;
+            }
+
+            let distToBall = Math.hypot(ball.x - (ai.x + ai.w/2), ball.y - (ai.y + ai.h/2));
+            if ((distToBall < 120 || (currentSpd > 80 && ball.x > 500)) && ai.swingTimer === 0 && ai.cooldown === 0) {
+                if (Math.random() > (currentSpd > 150 ? 0.3 : 0.05)) { 
+                    ai.swingTimer = 15; 
+                    ai.cooldown = 10;
+                    
+                    let dY = (Math.random() > 0.5) ? -0.8 : 0.8;
+                    if (ball.y < ai.y) dY = -1;
+                    ai.swingAngle = Math.atan2(dY, ai.facing);
+                }
+            }
+        } else {
+            if (ai.x > 650) { ai.vx = -ai.speed; ai.facing = -1; }
+            else if (ai.x < 600) { ai.vx = ai.speed; ai.facing = -1; }
+            else ai.vx = 0;
+        }
+
+        // --- 玩家物理 ---
+        players.forEach(p => {
+            if (p.swingTimer > 0) p.swingTimer--;
+            else if (p.cooldown > 0) p.cooldown--;
+
+            p.vy += 0.6; 
+            p.x += p.vx;
+            p.y += p.vy;
+
+            if (p.y > canvas.height - p.h) { 
+                p.y = canvas.height - p.h; 
+                p.vy = 0; 
+                p.jumps = 0; 
+            }
+            if (p.x < 0) p.x = 0;
+            if (p.x > canvas.width - p.w) p.x = canvas.width - p.w;
+        });
+
+        // ==========================================
+        // 子步進碰撞檢測 (防止高速穿透)
+        // ==========================================
+        let steps = Math.min(100, Math.max(1, Math.ceil(currentSpd / 10))); 
+        let stepVx = ball.vx / steps;
+        let stepVy = ball.vy / steps;
+        let hitResolvedThisFrame = false;
+
+        for (let i = 0; i < steps; i++) {
+            if (hitResolvedThisFrame) break; 
+
+            ball.x += stepVx;
+            ball.y += stepVy;
+
+            if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx *= -1; stepVx *= -1; shake = Math.min(8, currentSpd*0.05); }
+            if (ball.x + ball.r > canvas.width) { ball.x = canvas.width - ball.r; ball.vx *= -1; stepVx *= -1; shake = Math.min(8, currentSpd*0.05); }
+            if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy *= -1; stepVy *= -1; shake = Math.min(8, currentSpd*0.05); }
+            if (ball.y + ball.r > canvas.height) { ball.y = canvas.height - ball.r; ball.vy *= -1; stepVy *= -1; shake = Math.min(8, currentSpd*0.05); }
+
+            players.forEach(p => {
+                let rectX = p.x, rectY = p.y, rectW = p.w, rectH = p.h;
+                if (p.swingTimer > 0) { 
+                    rectX -= 50; rectW += 100; rectY -= 50; rectH += 100; 
+                }
+
+                let testX = Math.max(rectX, Math.min(ball.x, rectX + rectW));
+                let testY = Math.max(rectY, Math.min(ball.y, rectY + rectH));
+                let distance = Math.hypot(ball.x - testX, ball.y - testY);
+
+                if (distance <= ball.r) {
+                    if (p.swingTimer > 0) {
+                        // --- 成功擊中！ ---
+                        p.hitCount++;
+                        let isSkillActivating = (p.hitCount % 4 === 0); 
+                        
+                        // 【速度增幅下降 80%】: 改為每次增加約 7% (平滑)
+                        let newSpeed = Math.max(12, currentSpd * 1.07); 
+                        
+                        if (isSkillActivating) {
+                            // 修正 SMASH 暴衝 Bug，給予平穩的大幅增長而非無限相乘
+                            newSpeed = Math.max(newSpeed * 1.4, 60); 
+                            ball.isSpecial = true;
+                            shockwaves.push({ x: ball.x, y: ball.y, r: 15, alpha: 1, color: "#00FFFF" });
+                        } else {
+                            ball.isSpecial = false;
+                            shockwaves.push({ x: ball.x, y: ball.y, r: 8, alpha: 0.8, color: "#FFFFFF" });
+                        }
+                        
+                        // ⚠️ 絕對鎖定最高速度
+                        if (newSpeed > MAX_SPEED) newSpeed = MAX_SPEED;
+                        
+                        lockedSpeed = newSpeed;
+
+                        ball.vx = Math.cos(p.swingAngle) * lockedSpeed;
+                        ball.vy = Math.sin(p.swingAngle) * lockedSpeed;
+
+                        // 將球強制推離，避免在同一幀被重複判定
+                        ball.x += Math.cos(p.swingAngle) * (ball.r + 3); 
+                        ball.y += Math.sin(p.swingAngle) * (ball.r + 3); 
+                        
+                        lastHitter = p.id;
+                        hitResolvedThisFrame = true;
+                        p.swingTimer = 0; // 強制結束揮棒狀態，徹底杜絕連擊 Bug
+
+                        // 【停頓時間計算】基於 200 上限，最長約 1.5 秒 (90幀)
+                        let calculatedFrames = Math.floor(6 + (lockedSpeed / MAX_SPEED) * 60);
+                        if (isSkillActivating) calculatedFrames += 25; 
+                        
+                        hitStop = Math.min(90, calculatedFrames); 
+                        maxHitStopThisHit = hitStop; 
+                        
+                        shake = isSkillActivating ? 30 : Math.min(20, hitStop / 2); 
+
+                        for(let k=0; k<12; k++) {
+                            particles.push({
+                                x: ball.x, y: ball.y,
+                                vx: (Math.random() - 0.5) * 15, vy: (Math.random() - 0.5) * 15,
+                                life: 20, color: isSkillActivating ? "#00FFFF" : p.hitColor
+                            });
+                        }
+                    } else if (lastHitter !== p.id && lastHitter !== 0 && p.swingTimer === 0) {
+                        gameOver = true;
+                        winner = (p.id === 1) ? "AI 獲勝！" : "玩家 獲勝！";
+                    }
+                }
+            });
+        }
+
+        // --- 殘影與特效 ---
+        if (frameCount % 2 === 0 || currentSpd > 30) {
+            ball.trail.push({x: ball.x, y: ball.y});
+            if (ball.trail.length > (ball.isSpecial || currentSpd > 100 ? 25 : 10)) ball.trail.shift();
+        }
+
+        particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+        particles = particles.filter(p => p.life > 0);
+
+        shockwaves.forEach(sw => { sw.r += (ball.isSpecial ? 25 : 12); sw.alpha -= 0.05; });
+        shockwaves = shockwaves.filter(sw => sw.alpha > 0);
+
+        prevSpacePressed = spacePressed;
+    }
+
+    // 畫面繪製
+    function draw() {
+        ctx.save();
+        let currentSpeed = Math.hypot(ball.vx, ball.vy);
+        let isCrazyStorm = currentSpeed >= (MAX_SPEED * 0.8); // 達 80% 速度進入暴雨
+
+        if (shake > 0) {
+            ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+            if (hitStop === 0) shake -= 1.5; 
+            if (shake < 0) shake = 0;
+        }
+
+        let bgColor = isCrazyStorm ? "rgba(20, 5, 5, 0.6)" : "rgba(18, 21, 28, 1)";
+        if (isCrazyStorm && Math.random() < 0.05) bgColor = "rgba(200, 200, 255, 0.8)"; 
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        canvas.style.boxShadow = isCrazyStorm ? "0 0 80px rgba(255, 0, 0, 0.5)" : "0 0 50px rgba(0, 150, 255, 0.2)";
+
+        let rainIntensity = isCrazyStorm ? 3.5 : 1;
+        ctx.strokeStyle = isCrazyStorm ? "rgba(255, 50, 50, 0.7)" : "rgba(150, 200, 255, 0.4)";
+        ctx.beginPath();
+        raindrops.forEach(drop => {
+            let speedMod = (currentSpeed * 0.05) * rainIntensity;
+            drop.y += drop.vy * rainIntensity * drop.depth;
+            drop.x += speedMod * drop.depth; 
+            
+            if (drop.y > canvas.height || drop.x > canvas.width + 100) {
+                drop.y = -50;
+                drop.x = Math.random() * canvas.width * 1.5 - 200;
+            }
+            ctx.lineWidth = (isCrazyStorm ? 2 : 1) * drop.depth;
+            ctx.moveTo(drop.x, drop.y);
+            ctx.lineTo(drop.x - speedMod * 1.5, drop.y + drop.l * rainIntensity);
+        });
+        ctx.stroke();
+
+        items.forEach(item => {
+            ctx.fillStyle = item.color;
+            ctx.fillRect(item.x - item.size/2, item.y - item.size/2, item.size, item.size);
+            ctx.fillStyle = "black";
+            ctx.font = "bold 14px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("S", item.x, item.y + 5);
+        });
+
+        shockwaves.forEach(sw => {
+            ctx.beginPath();
+            ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(${sw.color === '#00FFFF' ? '0,255,255' : (sw.color === '#FFFF00' ? '255,255,0' : '255,255,255')}, ${sw.alpha})`;
+            ctx.lineWidth = 6;
+            ctx.stroke();
+        });
+
+        players.forEach(p => {
+            ctx.save();
+            if (p.cooldown > 0 && p.swingTimer === 0) ctx.fillStyle = "#555555"; 
+            else ctx.fillStyle = p.swingTimer > 0 ? p.hitColor : p.baseColor;
+
+            let drawX = p.x, drawY = p.y, drawW = p.w, drawH = p.h;
+            
+            if (p.vy !== 0) {
+                drawH += 10; drawW -= 5; drawX += 2.5;
+            } else if (p.vx === 0 && p.swingTimer === 0) {
+                let breath = Math.sin(frameCount * 0.1) * 2;
+                drawH += breath; drawY -= breath;
+            }
+
+            if (p.swingTimer > 0) {
+                let tilt = p.facing === 1 ? 0.3 : -0.3; 
+                ctx.translate(drawX + drawW/2, drawY + drawH);
+                ctx.rotate(tilt);
+                ctx.translate(-(drawX + drawW/2), -(drawY + drawH));
+            }
+            
+            ctx.fillRect(drawX, drawY, drawW, drawH);
+
+            ctx.fillStyle = p.id === 1 ? "#00FFFF" : "#000000";
+            let eyeX = p.facing === 1 ? drawX + drawW - 8 : drawX;
+            ctx.fillRect(eyeX, drawY + 8, 8, 12);
+
+            if (p.swingTimer > 0) {
+                ctx.beginPath();
+                ctx.arc(drawX + drawW/2, drawY + drawH/2, 60, p.swingAngle - Math.PI/2, p.swingAngle + Math.PI/2, false);
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+                ctx.lineWidth = 10;
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            ctx.fillStyle = (p.hitCount % 4 === 3) ? "#FF00FF" : "white"; 
+            ctx.font = "bold 14px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText(p.hitCount % 4 === 3 ? "MAX!" : `Hits: ${p.hitCount % 4}/4`, p.x + p.w / 2, p.y - 15);
+        });
+
+        ball.trail.forEach((t, i) => {
+            let alpha = i / ball.trail.length;
+            ctx.beginPath();
+            ctx.arc(t.x, t.y, ball.r * (0.5 + alpha/2), 0, Math.PI * 2);
+            ctx.fillStyle = ball.isSpecial ? `rgba(0, 255, 255, ${alpha * 0.6})` : `rgba(255, 50, 50, ${alpha * 0.4})`;
+            ctx.fill();
+        });
+
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+        
+        if (ball.isSpecial) ctx.fillStyle = "#FFFFFF"; 
+        else if (currentSpeed >= MAX_SPEED - 10) ctx.fillStyle = "#FF00FF"; 
+        else if (currentSpeed > 150) ctx.fillStyle = "#FF0000";        
+        else if (currentSpeed > 80) ctx.fillStyle = "#FF8C00";        
+        else ctx.fillStyle = "#00FFFF";                               
+        
+        ctx.shadowBlur = (ball.isSpecial || currentSpeed > 150) ? 30 : 0;
+        ctx.shadowColor = ball.isSpecial ? "#00FFFF" : "#FF0000";
+        ctx.fill();
+        ctx.shadowBlur = 0; 
+
+        particles.forEach(p => {
+            ctx.fillStyle = p.color;
+            ctx.globalAlpha = p.life / 20;
+            ctx.fillRect(p.x, p.y, 6, 6);
+        });
+        ctx.globalAlpha = 1.0;
+
+        ctx.restore(); 
+
+        ctx.fillStyle = "white";
+        ctx.font = "bold 24px Arial";
+        ctx.textAlign = "left";
+        
+        let displaySpeed = Math.round(currentSpeed);
+        if (displaySpeed > MAX_SPEED) displaySpeed = MAX_SPEED;
+        let speedText = "球速: " + displaySpeed;
+        
+        if (displaySpeed >= MAX_SPEED) speedText = "極限速度: MAX!! (200)";
+        else if (ball.isSpecial) speedText += " (SMASH!!)";
+        
+        ctx.fillStyle = (ball.isSpecial || displaySpeed >= 180) ? "#FF00FF" : "white";
+        ctx.fillText(speedText, 20, 35);
+
+        if (hitStop > 0 && lastHitter === 1) {
+            ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+            ctx.font = "bold 20px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("⯅ 瞄準中... 再按 [揮棒] 釋放！ ⯅", canvas.width / 2, canvas.height - 30);
+        }
+
+        if (isCrazyStorm) {
+            ctx.fillStyle = "rgba(255, 0, 0, 0.7)";
+            ctx.font = "bold 36px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("⚠️ 暴 走 領 域 ⚠️", canvas.width / 2, 60);
+        }
+
+        if (gameOver) {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 50px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText(winner, canvas.width / 2, canvas.height / 2 - 20);
+            ctx.font = "20px Arial";
+            ctx.fillText("按 Enter 鍵重新開始", canvas.width / 2, canvas.height / 2 + 40);
+        }
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    initGame();
+    gameLoop();
+</script>
+
+</body>
+</html>
