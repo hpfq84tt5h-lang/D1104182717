@@ -36,11 +36,94 @@
         strong { color: #fff; }
         .highlight { color: #00FFFF; font-weight: bold; }
         .smash { color: #FF00FF; font-weight: bold; }
+	.game-logo-container {
+    text-align: center;
+    margin-bottom: 20px;
+    position: relative;
+    z-index: 10;
+}
+
+.game-logo {
+    font-size: 56px;
+    font-weight: 900;
+    color: #FFFFFF;
+    margin: 0;
+    text-transform: uppercase;
+    letter-spacing: 4px;
+    font-style: italic;
+    /* 核心特效：多重霓虹陰影與速度殘影 */
+    text-shadow: 
+        4px 4px 0px #FF00FF,   /* 紫紅錯位 */
+        -4px -4px 0px #00FFFF, /* 青色錯位 */
+        0 0 20px rgba(255, 255, 255, 0.8),
+        0 0 40px rgba(0, 255, 255, 0.6);
+    transform: skewX(-10deg);
+    animation: glitch 1.5s infinite alternate;
+}
+
+.logo-sub {
+    display: block;
+    font-size: 20px;
+    color: #FFFF00;
+    letter-spacing: 12px;
+    text-shadow: 0 0 10px #FFFF00;
+    transform: translateY(-10px) skewX(-10deg);
+}
+
+/* 模擬打擊停頓的閃爍動畫 */
+@keyframes glitch {
+    0%, 100% { text-shadow: 4px 4px 0px #FF00FF, -4px -4px 0px #00FFFF; }
+    50% { text-shadow: -4px 4px 0px #FF0000, 4px -4px 0px #00FFFF; transform: skewX(-12deg) scale(1.02); }
+    51% { text-shadow: 4px 4px 0px #FF00FF, -4px -4px 0px #00FFFF; transform: skewX(-10deg) scale(1); }
+}
+.game-logo-container {
+    text-align: center;
+    margin-bottom: 20px;
+    position: relative;
+    z-index: 10;
+}
+
+.game-logo {
+    font-size: 56px;
+    font-weight: 900;
+    color: #FFFFFF;
+    margin: 0;
+    text-transform: uppercase;
+    letter-spacing: 4px;
+    font-style: italic;
+    /* 核心特效：多重霓虹陰影與速度殘影 */
+    text-shadow: 
+        4px 4px 0px #FF00FF,   /* 紫紅錯位 */
+        -4px -4px 0px #00FFFF, /* 青色錯位 */
+        0 0 20px rgba(255, 255, 255, 0.8),
+        0 0 40px rgba(0, 255, 255, 0.6);
+    transform: skewX(-10deg);
+    animation: glitch 1.5s infinite alternate;
+}
+
+.logo-sub {
+    display: block;
+    font-size: 20px;
+    color: #FFFF00;
+    letter-spacing: 12px;
+    text-shadow: 0 0 10px #FFFF00;
+    transform: translateY(-10px) skewX(-10deg);
+}
+
+/* 模擬打擊停頓的閃爍動畫 */
+@keyframes glitch {
+    0%, 100% { text-shadow: 4px 4px 0px #FF00FF, -4px -4px 0px #00FFFF; }
+    50% { text-shadow: -4px 4px 0px #FF0000, 4px -4px 0px #00FFFF; transform: skewX(-12deg) scale(1.02); }
+    51% { text-shadow: 4px 4px 0px #FF00FF, -4px -4px 0px #00FFFF; transform: skewX(-10deg) scale(1); }
+}
     </style>
 </head>
 <body>
 
-    <h2>《出來打球阿》</h2>
+    <h2><div class="game-logo-container">
+    <h1 class="game-logo">出來打球阿</h1>
+    <span class="logo-sub">粗來怕球</span>
+</div></h2>
     <canvas id="gameCanvas" width="800" height="450"></canvas>
     
     <div class="controls">
